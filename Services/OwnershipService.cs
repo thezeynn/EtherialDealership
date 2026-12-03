@@ -246,12 +246,13 @@ namespace AtelierDealership.Services
                 }
             }
 
-            SpawnPointData deliveryPoint = FindClearDeliveryPoint();
+            string dealershipId = slot.Slot != null ? slot.Slot.DealershipId : "merkez";
+            SpawnPointData deliveryPoint = FindClearDeliveryPoint(dealershipId, out bool hasAnyForDealership);
             if (deliveryPoint == null)
             {
-                error = _store.Data.DeliveryPoints.Count == 0
-                    ? "Galeri için henüz araç teslimat (çıkış) noktası belirlenmemiş!"
-                    : "Teslimat alanı şu anda başka bir araç tarafından dolu, lütfen alanın açılmasını bekle.";
+                error = !hasAnyForDealership
+                    ? $"'{dealershipId}' galerisi için henüz araç teslimat (çıkış) noktası belirlenmemiş! (/galeri cikisekle)"
+                    : "Bu galerinin teslimat alanı şu anda dolu, lütfen alanın açılmasını bekle.";
                 return false;
             }
 
@@ -528,11 +529,16 @@ namespace AtelierDealership.Services
             }
         }
 
-        private SpawnPointData FindClearDeliveryPoint()
+        private SpawnPointData FindClearDeliveryPoint(string dealershipId, out bool hasAnyForDealership)
         {
+            hasAnyForDealership = false;
             List<SpawnPointData> list = _store.Data.DeliveryPoints;
             for (int i = 0; i < list.Count; i++)
             {
+                if (!string.Equals(list[i].DealershipId, dealershipId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                hasAnyForDealership = true;
                 if (VehicleReflectionHelper.IsSpawnPointClear(list[i].GetPosition(), _config.SpawnClearanceRadius))
                     return list[i];
             }

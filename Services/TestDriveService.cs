@@ -113,12 +113,13 @@ namespace AtelierDealership.Services
                 spawnVehId = variantVehicleId;
             }
 
-            SpawnPointData testPoint = FindClearTestPoint(steamId);
+            string dealershipId = slot.Slot != null ? slot.Slot.DealershipId : "merkez";
+            SpawnPointData testPoint = FindClearTestPoint(dealershipId, steamId, out bool hasAnyForDealership);
             if (testPoint == null)
             {
-                error = _store.Data.TestPoints.Count == 0
-                    ? "Galeri için henüz test sürüşü alanı tanımlanmamış! (/galeri testekle)"
-                    : "Tüm test sürüşü pistleri şu anda dolu, lütfen biraz bekle. (/galeri bilgi ile kontrol et)";
+                error = !hasAnyForDealership
+                    ? $"'{dealershipId}' galerisi için henüz test sürüşü alanı tanımlanmamış! (/galeri testekle)"
+                    : "Bu galerinin tüm test sürüşü pistleri şu anda dolu, lütfen biraz bekle.";
                 return false;
             }
 
@@ -382,11 +383,16 @@ namespace AtelierDealership.Services
                 _cooldownsByPlayer.Remove(_emptyPlayerKeys[i]);
         }
 
-        private SpawnPointData FindClearTestPoint(ulong requestingSteamId)
+        private SpawnPointData FindClearTestPoint(string dealershipId, ulong requestingSteamId, out bool hasAnyForDealership)
         {
+            hasAnyForDealership = false;
             List<SpawnPointData> list = _store.Data.TestPoints;
             for (int i = 0; i < list.Count; i++)
             {
+                if (!string.Equals(list[i].DealershipId, dealershipId, StringComparison.OrdinalIgnoreCase))
+                    continue;
+
+                hasAnyForDealership = true;
                 if (VehicleReflectionHelper.IsSpawnPointClear(list[i].GetPosition(), 2.8f, 1.8f, requestingSteamId))
                     return list[i];
             }

@@ -33,6 +33,7 @@ namespace AtelierDealership.Services
 
         private static Type _tRigidbody;
         private static PropertyInfo _pIsKinematic;
+        private static PropertyInfo _pRbConstraints;
         private static Type _tCollider;
         private static Type _tWheelCollider;
         private static Type _tBoxCollider;
@@ -168,7 +169,11 @@ namespace AtelierDealership.Services
                 }
             }
 
-            if (_tRigidbody != null) _pIsKinematic = _tRigidbody.GetProperty("isKinematic", anyInst);
+            if (_tRigidbody != null)
+            {
+                _pIsKinematic = _tRigidbody.GetProperty("isKinematic", anyInst);
+                _pRbConstraints = _tRigidbody.GetProperty("constraints", anyInst);
+            }
             if (_tCollider != null)
             {
                 _pColliderBounds = _tCollider.GetProperty("bounds", anyInst);
@@ -818,14 +823,27 @@ namespace AtelierDealership.Services
             try { if (_mTellHeadlights != null) _mTellHeadlights.Invoke(vehicle, new object[] { on }); } catch { }
         }
 
-        public static void SetVehicleKinematic(InteractableVehicle vehicle, bool kinematic)
+        public static void SetVehicleKinematic(InteractableVehicle vehicle, bool freeze)
         {
-            if (vehicle == null || _tRigidbody == null || _pIsKinematic == null) return;
+            if (vehicle == null || _tRigidbody == null) return;
             EnsureInitialized();
             try
             {
                 Component rb = vehicle.GetComponent(_tRigidbody);
-                if (rb != null) _pIsKinematic.SetValue(rb, kinematic, null);
+                if (rb == null) return;
+
+                if (_pRbConstraints != null)
+                {
+                    if (_pIsKinematic != null && (bool)_pIsKinematic.GetValue(rb, null))
+                        _pIsKinematic.SetValue(rb, false, null);
+
+                    int val = freeze ? 126 : 0; // FreezeAll (126) / None (0)
+                    _pRbConstraints.SetValue(rb, Enum.ToObject(_pRbConstraints.PropertyType, val), null);
+                }
+                else if (_pIsKinematic != null)
+                {
+                    _pIsKinematic.SetValue(rb, freeze, null);
+                }
             }
             catch { }
         }

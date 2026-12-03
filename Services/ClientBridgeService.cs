@@ -23,7 +23,7 @@ namespace AtelierDealership.Services
         private readonly TestDriveService _testDrive;
         private readonly OwnershipService _ownership;
 
-        private readonly HashSet<ulong> _playersInZone = new HashSet<ulong>();
+        private readonly Dictionary<ulong, string> _playerActiveDealership = new Dictionary<ulong, string>();
         private readonly HashSet<ulong> _bridgeInitializedPlayers = new HashSet<ulong>();
         private readonly Dictionary<ulong, int> _lastC2SSeq = new Dictionary<ulong, int>();
         private int _s2cSeq;
@@ -60,48 +60,43 @@ namespace AtelierDealership.Services
             }
 
             SendInit(player);
-            if (IsInsideDealershipZone(player.Position))
-            {
-                _playersInZone.Add(steamId);
-                SendZoneAndVehicles(player, inZone: true);
-            }
-            else
-            {
-                _playersInZone.Remove(steamId);
-                SendPacket(player.Player, "ZONE|0|");
-            }
+            SyncPlayerZoneAndVehicles(player);
         }
 
         public void HandlePlayerDisconnected(ulong steamId)
         {
-            _playersInZone.Remove(steamId);
+            _playerActiveDealership.Remove(steamId);
             _bridgeInitializedPlayers.Remove(steamId);
             _lastC2SSeq.Remove(steamId);
         }
 
         public void BroadcastShowroomToZonePlayers()
         {
-            if (_playersInZone.Count == 0 || Provider.clients == null) return;
+            if (Provider.clients == null) return;
 
             for (int i = 0; i < Provider.clients.Count; i++)
             {
                 SteamPlayer sp = Provider.clients[i];
                 if (sp == null || sp.player == null) continue;
                 ulong steamId = sp.playerID.steamID.m_SteamID;
-                if (_playersInZone.Contains(steamId))
-                    SendVehiclesOnly(sp.player);
+
+                if (_store.Data.Dealerships.Count == 0)
+                {
+                    SendVehiclesOnly(sp.player, null);
+                }
+                else if (_playerActiveDealership.TryGetValue(steamId, out string dId))
+                {
+                    SendVehiclesOnly(sp.player, dId);
+                }
             }
         }
 
         public void TickProximity(float now)
         {
-            if (now < _nextProximityScanAt || !_store.Data.Zone.Enabled || Provider.clients == null)
+            if (now < _nextProximityScanAt || _store.Data.Dealerships.Count == 0 || Provider.clients == null)
                 return;
 
             _nextProximityScanAt = now + 0.50f;
-
-            Vector3 center = _store.Data.Zone.GetCenter();
-            float rSq = _store.Data.Zone.Radius * _store.Data.Zone.Radius;
 
             for (int i = 0; i < Provider.clients.Count; i++)
             {
@@ -111,18 +106,20 @@ namespace AtelierDealership.Services
                 ulong steamId = sp.playerID.steamID.m_SteamID;
                 if (_testDrive.IsPlayerTesting(steamId)) continue;
 
-                bool inside = (sp.player.transform.position - center).sqrMagnitude <= rSq;
-                bool wasInside = _playersInZone.Contains(steamId);
+                DealershipZoneData zone = _store.FindContainingDealership(sp.player.transform.position);
+                string curId = zone != null ? zone.Id : null;
+                _playerActiveDealership.TryGetValue(steamId, out string prevId);
 
-                if (inside && !wasInside)
+                if (curId != null && !string.Equals(curId, prevId, StringComparison.OrdinalIgnoreCase))
                 {
-                    _playersInZone.Add(steamId);
+                    _playerActiveDealership[steamId] = curId;
                     UnturnedPlayer up = UnturnedPlayer.FromSteamPlayer(sp);
-                    EnsureBridgeForPlayer(up);
+                    SendInit(up);
+                    SendZoneAndVehicles(up, zone);
                 }
-                else if (!inside && wasInside)
+                else if (curId == null && prevId != null)
                 {
-                    _playersInZone.Remove(steamId);
+                    _playerActiveDealership.Remove(steamId);
                     SendPacket(sp.player, "ZONE|0|");
                 }
             }
@@ -154,9 +151,7 @@ namespace AtelierDealership.Services
             if (cmd == "READY")
             {
                 SendInit(up);
-                bool inside = IsInsideDealershipZone(player.transform.position);
-                if (inside) _playersInZone.Add(steamId);
-                SendZoneAndVehicles(up, inside);
+                SyncPlayerZoneAndVehicles(up);
             }
             else if (cmd == "TRY" && parts.Length >= 2 && uint.TryParse(parts[1], out uint tryId))
             {
@@ -256,11 +251,28 @@ namespace AtelierDealership.Services
             UnturnedChat.Say(new Steamworks.CSteamID(steamId), reason, Color.green);
         }
 
-        public bool IsInsideDealershipZone(Vector3 pos)
+        private void SyncPlayerZoneAndVehicles(UnturnedPlayer player)
         {
-            if (!_store.Data.Zone.Enabled) return true;
-            float r = _store.Data.Zone.Radius;
-            return (pos - _store.Data.Zone.GetCenter()).sqrMagnitude <= r * r;
+            ulong steamId = player.CSteamID.m_SteamID;
+
+            if (_store.Data.Dealerships.Count == 0)
+            {
+                SendPacket(player.Player, $"ZONE|1|{EncodeB64("Oto Galeri")}");
+                SendVehiclesOnly(player.Player, null);
+                return;
+            }
+
+            DealershipZoneData zone = _store.FindContainingDealership(player.Position);
+            if (zone != null)
+            {
+                _playerActiveDealership[steamId] = zone.Id;
+                SendZoneAndVehicles(player, zone);
+            }
+            else
+            {
+                _playerActiveDealership.Remove(steamId);
+                SendPacket(player.Player, "ZONE|0|");
+            }
         }
 
         private bool ValidateShowroomInteraction(UnturnedPlayer player, uint instanceId, out ShowroomSlotRuntime runtime, out string error)
@@ -280,16 +292,25 @@ namespace AtelierDealership.Services
                 return false;
             }
 
-            if (!IsInsideDealershipZone(player.Position))
-            {
-                error = "Bu işlem için galeri bölgesinin içinde olmalısın.";
-                return false;
-            }
-
             if (!_showroom.TryGetByInstanceId(instanceId, out runtime) || runtime.Vehicle == null)
             {
                 error = "Bu araç artık vitrinde bulunmuyor.";
                 return false;
+            }
+
+            if (_store.Data.Dealerships.Count > 0)
+            {
+                string targetDealershipId = runtime.Slot != null ? runtime.Slot.DealershipId : "merkez";
+                DealershipZoneData zone = _store.FindDealershipById(targetDealershipId);
+                if (zone != null && zone.Enabled)
+                {
+                    float rSq = zone.Radius * zone.Radius;
+                    if ((player.Position - zone.GetCenter()).sqrMagnitude > rSq)
+                    {
+                        error = $"Bu işlem için {zone.Name} bölgesinin içinde olmalısın.";
+                        return false;
+                    }
+                }
             }
 
             float maxDist = _config.MaxInteractDistance;
@@ -312,15 +333,14 @@ namespace AtelierDealership.Services
                 $"INIT|{bal.ToString(CultureInfo.InvariantCulture)}|{admin}|{EncodeB64(_config.CurrencySymbol)}|{_config.TestDriveDurationSeconds}|{_config.LicensePlateItemId}|{customAllowed}|{_config.CustomPlatePrice3Digit.ToString(CultureInfo.InvariantCulture)}|{_config.CustomPlatePrice2Digit.ToString(CultureInfo.InvariantCulture)}|{EncodeB64(_ownership.GetCityCode())}");
         }
 
-        private void SendZoneAndVehicles(UnturnedPlayer player, bool inZone)
+        private void SendZoneAndVehicles(UnturnedPlayer player, DealershipZoneData zone)
         {
-            if (player == null || player.Player == null) return;
-            SendPacket(player.Player, $"ZONE|{(inZone ? 1 : 0)}|{EncodeB64(_store.Data.Zone.Name)}");
-            if (inZone)
-                SendVehiclesOnly(player.Player);
+            if (player == null || player.Player == null || zone == null) return;
+            SendPacket(player.Player, $"ZONE|1|{EncodeB64(zone.Name)}");
+            SendVehiclesOnly(player.Player, zone.Id);
         }
 
-        private void SendVehiclesOnly(Player player)
+        private void SendVehiclesOnly(Player player, string dealershipId)
         {
             StringBuilder sb = new StringBuilder(512);
             IReadOnlyList<ShowroomSlotRuntime> runtimes = _showroom.Runtimes;
@@ -329,6 +349,9 @@ namespace AtelierDealership.Services
             {
                 ShowroomSlotRuntime rt = runtimes[i];
                 if (rt.Vehicle == null || rt.PoolItem == null) continue;
+                if (!string.IsNullOrEmpty(dealershipId) && rt.Slot != null &&
+                    !string.Equals(rt.Slot.DealershipId, dealershipId, StringComparison.OrdinalIgnoreCase))
+                    continue;
 
                 Vector3 pos = rt.Vehicle.transform.position;
                 sb.Append(rt.InstanceId).Append(';')

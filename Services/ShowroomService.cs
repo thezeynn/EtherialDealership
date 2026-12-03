@@ -200,6 +200,19 @@ namespace AtelierDealership.Services
             OnShowroomChanged?.Invoke();
         }
 
+        public void RemoveDealershipRuntimes(string dealershipId)
+        {
+            for (int i = _runtimes.Count - 1; i >= 0; i--)
+            {
+                if (string.Equals(_runtimes[i].Slot.DealershipId, dealershipId, StringComparison.OrdinalIgnoreCase))
+                {
+                    DestroySlotVehicle(_runtimes[i]);
+                    _runtimes.RemoveAt(i);
+                }
+            }
+            OnShowroomChanged?.Invoke();
+        }
+
         public void Tick(float now)
         {
             if (!Level.isLoaded) return;
@@ -341,19 +354,43 @@ namespace AtelierDealership.Services
             List<VehiclePoolItem> pool = _store.Data.VehiclePool;
             if (pool == null || pool.Count == 0) return null;
 
+            List<VehiclePoolItem> dealershipAllowed = new List<VehiclePoolItem>();
+            for (int i = 0; i < pool.Count; i++)
+            {
+                VehiclePoolItem item = pool[i];
+                if (item.DealershipIds == null || item.DealershipIds.Count == 0)
+                if (VehicleReflectionHelper.ResolveVehicleAsset(item.VehicleId, out _) == null)
+                    continue;
+                {
+                    dealershipAllowed.Add(item);
+                    continue;
+                }
+
+                for (int d = 0; d < item.DealershipIds.Count; d++)
+                {
+                    if (string.Equals(item.DealershipIds[d], slot.DealershipId, StringComparison.OrdinalIgnoreCase))
+                    {
+                        dealershipAllowed.Add(item);
+                        break;
+                    }
+                }
+            }
+
+            if (dealershipAllowed.Count == 0) return null;
+
             List<VehiclePoolItem> categoryFiltered = new List<VehiclePoolItem>();
             bool allCats = string.IsNullOrWhiteSpace(slot.Category) ||
                            string.Equals(slot.Category, "Genel", StringComparison.OrdinalIgnoreCase);
 
-            for (int i = 0; i < pool.Count; i++)
+            for (int i = 0; i < dealershipAllowed.Count; i++)
             {
-                VehiclePoolItem item = pool[i];
+                VehiclePoolItem item = dealershipAllowed[i];
                 if (allCats || string.Equals(item.Category, slot.Category, StringComparison.OrdinalIgnoreCase))
                     categoryFiltered.Add(item);
             }
 
             if (categoryFiltered.Count == 0)
-                categoryFiltered.AddRange(pool);
+                categoryFiltered.AddRange(dealershipAllowed);
 
             List<VehiclePoolItem> candidates = categoryFiltered;
 
@@ -365,18 +402,20 @@ namespace AtelierDealership.Services
                     VehiclePoolItem cand = categoryFiltered[i];
                     if (preferDifferent && cand.VehicleId == slot.CurrentVehicleId) continue;
 
-                    bool alreadyOnShowroom = false;
+                    bool alreadyInThisDealership = false;
                     for (int r = 0; r < _runtimes.Count; r++)
                     {
                         ShowroomSlotRuntime rt = _runtimes[r];
-                        if (rt.Vehicle != null && rt.PoolItem != null && rt.PoolItem.VehicleId == cand.VehicleId)
+                        if (rt.Vehicle != null && rt.PoolItem != null &&
+                            string.Equals(rt.Slot.DealershipId, slot.DealershipId, StringComparison.OrdinalIgnoreCase) &&
+                            rt.PoolItem.VehicleId == cand.VehicleId)
                         {
-                            alreadyOnShowroom = true;
+                            alreadyInThisDealership = true;
                             break;
                         }
                     }
 
-                    if (!alreadyOnShowroom)
+                    if (!alreadyInThisDealership)
                         uniqueList.Add(cand);
                 }
 

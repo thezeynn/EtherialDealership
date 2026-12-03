@@ -16,7 +16,7 @@ namespace AtelierDealership.Commands
         public AllowedCaller AllowedCaller => AllowedCaller.Player;
         public string Name => "galeri";
         public string Help => "Oto galeri yönetim ve kullanım komutları.";
-        public string Syntax => "<bolge|slot|testekle|testsil|testtemizle|cikisekle|cikissil|havuz|varyant|yenile|bilgi|bak|dene|bitir|satinal|sync>";
+        public string Syntax => "<olustur|sil|liste|bolge|slot|testekle|testsil|testtemizle|cikisekle|cikissil|havuz|varyant|yenile|bilgi|bak|dene|bitir|satinal|sync>";
         public List<string> Aliases => new List<string> { "dealership" };
         public List<string> Permissions => new List<string> { "galeri.use" };
 
@@ -85,25 +85,33 @@ namespace AtelierDealership.Commands
 
             switch (sub)
             {
+                case "olustur":
+                case "ekle":
+                    HandleCreateDealership(player, plugin, args);
+                    break;
+                case "sil":
+                    HandleDeleteDealership(player, plugin, args);
+                    break;
+                case "liste":
+                    HandleListDealerships(player, plugin);
+                    break;
                 case "bolge":
-                    HandleSetZone(player, plugin, args);
+                    HandleLegacyZoneOrCreate(player, plugin, args);
                     break;
                 case "slot":
                     HandleSlot(player, plugin, args);
                     break;
                 case "testekle":
-                    HandleAddTestPoint(player, plugin);
+                    HandleAddTestPoint(player, plugin, args);
                     break;
                 case "testsil":
                     HandleRemoveTestPoint(player, plugin);
                     break;
                 case "testtemizle":
-                    plugin.DataStore.Data.TestPoints.Clear();
-                    plugin.DataStore.SaveNow();
-                    UnturnedChat.Say(player, "Tüm test pisti noktaları temizlendi.", Color.green);
+                    HandleClearTestPoints(player, plugin, args);
                     break;
                 case "cikisekle":
-                    HandleAddDeliveryPoint(player, plugin);
+                    HandleAddDeliveryPoint(player, plugin, args);
                     break;
                 case "cikissil":
                     HandleRemoveDeliveryPoint(player, plugin);
@@ -116,7 +124,7 @@ namespace AtelierDealership.Commands
                     break;
                 case "yenile":
                     plugin.Showroom.RebuildAllShowroomVehicles();
-                    UnturnedChat.Say(player, "Tüm galeri vitrini havuzdan yenilendi.", Color.green);
+                    UnturnedChat.Say(player, "Tüm galeri vitrinleri havuzdan yenilendi.", Color.green);
                     break;
                 case "bilgi":
                     HandleInfo(player, plugin);
@@ -124,6 +132,148 @@ namespace AtelierDealership.Commands
                 default:
                     SendHelp(player);
                     break;
+            }
+        }
+
+        private string ResolveTargetDealershipId(UnturnedPlayer player, AtelierDealershipPlugin plugin, string explicitId = null)
+        {
+            if (!string.IsNullOrWhiteSpace(explicitId))
+            {
+                DealershipZoneData found = plugin.DataStore.FindDealershipById(explicitId);
+                return found != null ? found.Id : null;
+            }
+
+            DealershipZoneData inside = plugin.DataStore.FindContainingDealership(player.Position);
+            if (inside != null) return inside.Id;
+
+            if (plugin.DataStore.Data.Dealerships.Count == 1)
+                return plugin.DataStore.Data.Dealerships[0].Id;
+
+            return null;
+        }
+
+        private void HandleCreateDealership(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
+        {
+            if (args.Length < 2)
+            {
+                UnturnedChat.Say(player, "Kullanım: /galeri olustur <galeriId> [yaricap] [Görünen Ad]", Color.yellow);
+                return;
+            }
+
+            string id = args[1].Trim().ToLowerInvariant();
+            float radius = 35f;
+            int nameStartIdx = 2;
+
+            if (args.Length >= 3 && float.TryParse(args[2], NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedR))
+            {
+                radius = Mathf.Clamp(parsedR, 5f, 300f);
+                nameStartIdx = 3;
+            }
+
+            string displayName = args.Length > nameStartIdx
+                ? string.Join(" ", args, nameStartIdx, args.Length - nameStartIdx)
+                : CultureInfo.InvariantCulture.TextInfo.ToTitleCase(id) + " Galeri";
+
+            DealershipZoneData z = plugin.DataStore.FindDealershipById(id);
+            bool isNew = z == null;
+            if (isNew)
+            {
+                z = new DealershipZoneData { Id = id };
+                plugin.DataStore.Data.Dealerships.Add(z);
+            }
+
+            z.Enabled = true;
+            z.Name = displayName;
+            z.CenterX = player.Position.x;
+            z.CenterY = player.Position.y;
+            z.CenterZ = player.Position.z;
+            z.Radius = radius;
+            plugin.DataStore.SaveNow();
+
+            UnturnedChat.Say(player,
+                $"{(isNew ? "Yeni galeri oluşturuldu" : "Galeri güncellendi")}: ID='{id}' | Ad='{displayName}' | Yarıçap={radius:F1}m",
+                Color.green);
+        }
+
+        private void HandleLegacyZoneOrCreate(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
+        {
+            if (args.Length >= 2 && !float.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out _))
+            {
+                HandleCreateDealership(player, plugin, args);
+                return;
+            }
+
+            float radius = 35f;
+            if (args.Length >= 2 && float.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedR))
+                radius = Mathf.Clamp(parsedR, 5f, 300f);
+
+            string name = args.Length >= 3 ? string.Join(" ", args, 2, args.Length - 2) : "Merkez Oto Galeri";
+            DealershipZoneData inside = plugin.DataStore.FindContainingDealership(player.Position);
+            string targetId = inside != null ? inside.Id : "merkez";
+
+            DealershipZoneData z = plugin.DataStore.FindDealershipById(targetId);
+            if (z == null)
+            {
+                z = new DealershipZoneData { Id = targetId };
+                plugin.DataStore.Data.Dealerships.Add(z);
+            }
+
+            z.Enabled = true;
+            z.Name = name;
+            z.CenterX = player.Position.x;
+            z.CenterY = player.Position.y;
+            z.CenterZ = player.Position.z;
+            z.Radius = radius;
+            plugin.DataStore.SaveNow();
+
+            UnturnedChat.Say(player, $"Galeri bölgesi '{targetId}' ayarlandı: '{name}' (Yarıçap: {radius:F1}m)", Color.green);
+        }
+
+        private void HandleDeleteDealership(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
+        {
+            if (args.Length < 2)
+            {
+                UnturnedChat.Say(player, "Kullanım: /galeri sil <galeriId>", Color.yellow);
+                return;
+            }
+
+            string id = args[1].Trim().ToLowerInvariant();
+            DealershipZoneData z = plugin.DataStore.FindDealershipById(id);
+            if (z == null)
+            {
+                UnturnedChat.Say(player, $"'{id}' ID'li galeri bulunamadı!", Color.red);
+                return;
+            }
+
+            plugin.Showroom.RemoveDealershipRuntimes(id);
+            plugin.DataStore.Data.Dealerships.Remove(z);
+            plugin.DataStore.Data.ShowroomSlots.RemoveAll(s => string.Equals(s.DealershipId, id, StringComparison.OrdinalIgnoreCase));
+            plugin.DataStore.Data.TestPoints.RemoveAll(t => string.Equals(t.DealershipId, id, StringComparison.OrdinalIgnoreCase));
+            plugin.DataStore.Data.DeliveryPoints.RemoveAll(d => string.Equals(d.DealershipId, id, StringComparison.OrdinalIgnoreCase));
+            plugin.DataStore.SaveNow();
+
+            UnturnedChat.Say(player, $"'{id}' galerisi ve tüm slot/test/çıkış noktaları silindi.", Color.green);
+        }
+
+        private void HandleListDealerships(UnturnedPlayer player, AtelierDealershipPlugin plugin)
+        {
+            DealershipDatabase db = plugin.DataStore.Data;
+            if (db.Dealerships.Count == 0)
+            {
+                UnturnedChat.Say(player, "Henüz hiç galeri oluşturulmamış! /galeri olustur <id> <yaricap> <ad>", Color.yellow);
+                return;
+            }
+
+            UnturnedChat.Say(player, $"Toplam {db.Dealerships.Count} galeri:", Color.cyan);
+            for (int i = 0; i < db.Dealerships.Count; i++)
+            {
+                DealershipZoneData d = db.Dealerships[i];
+                int slots = 0, tests = 0, dels = 0;
+                for (int s = 0; s < db.ShowroomSlots.Count; s++) if (string.Equals(db.ShowroomSlots[s].DealershipId, d.Id, StringComparison.OrdinalIgnoreCase)) slots++;
+                for (int t = 0; t < db.TestPoints.Count; t++) if (string.Equals(db.TestPoints[t].DealershipId, d.Id, StringComparison.OrdinalIgnoreCase)) tests++;
+                for (int p = 0; p < db.DeliveryPoints.Count; p++) if (string.Equals(db.DeliveryPoints[p].DealershipId, d.Id, StringComparison.OrdinalIgnoreCase)) dels++;
+
+                UnturnedChat.Say(player, $"• [{d.Id}] {d.Name} (R:{d.Radius:F0}m) | Slot:{slots} | Test:{tests} | Çıkış:{dels}", Color.white);
             }
         }
 
@@ -166,31 +316,11 @@ namespace AtelierDealership.Commands
             plugin.ClientBridge.ProcessBuyRequest(player, rt.InstanceId);
         }
 
-        private void HandleSetZone(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
-        {
-            float radius = 35f;
-            if (args.Length >= 2 && float.TryParse(args[1], NumberStyles.Float, CultureInfo.InvariantCulture, out float parsedR))
-                radius = Mathf.Clamp(parsedR, 5f, 300f);
-
-            string name = args.Length >= 3 ? string.Join(" ", args, 2, args.Length - 2) : "Merkez Oto Galeri";
-
-            DealershipZoneData z = plugin.DataStore.Data.Zone;
-            z.Enabled = true;
-            z.Name = name;
-            z.CenterX = player.Position.x;
-            z.CenterY = player.Position.y;
-            z.CenterZ = player.Position.z;
-            z.Radius = radius;
-            plugin.DataStore.SaveNow();
-
-            UnturnedChat.Say(player, $"Galeri bölgesi ayarlandı: '{name}' (Yarıçap: {radius:F1}m)", Color.green);
-        }
-
         private void HandleSlot(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
         {
             if (args.Length < 2)
             {
-                UnturnedChat.Say(player, "Kullanım: /galeri slot <ekle [kategori] | sil | temizle | liste>", Color.yellow);
+                UnturnedChat.Say(player, "Kullanım: /galeri slot <ekle [kategori] [galeriId] | sil | temizle [galeriId] | liste [galeriId]>", Color.yellow);
                 return;
             }
 
@@ -200,12 +330,21 @@ namespace AtelierDealership.Commands
             if (action == "ekle")
             {
                 string cat = args.Length >= 3 ? args[2] : "Genel";
+                string explicitId = args.Length >= 4 ? args[3] : null;
+                string dId = ResolveTargetDealershipId(player, plugin, explicitId);
+                if (dId == null)
+                {
+                    UnturnedChat.Say(player, "Bir galeri bölgesinin içinde durun veya galeri ID belirtin! (/galeri olustur ...)", Color.red);
+                    return;
+                }
+
                 int nextId = 1;
                 for (int i = 0; i < slots.Count; i++)
                     if (slots[i].SlotId >= nextId) nextId = slots[i].SlotId + 1;
 
                 ShowroomSlotData slot = new ShowroomSlotData
                 {
+                    DealershipId = dId,
                     SlotId = nextId,
                     Category = cat,
                     X = player.Position.x,
@@ -218,7 +357,7 @@ namespace AtelierDealership.Commands
                 plugin.DataStore.SaveNow();
                 plugin.Showroom.AddSlotRuntimeAndSpawn(slot, delaySeconds: 3.0f);
 
-                UnturnedChat.Say(player, $"Vitrin Slotu #{nextId} eklendi (Kat: {cat}). Araç 3 saniye içinde inecek, kenara çekil!", Color.green);
+                UnturnedChat.Say(player, $"[{dId}] Vitrin Slotu #{nextId} eklendi (Kat: {cat}). Araç 3 saniye içinde inecek, kenara çekil!", Color.green);
             }
             else if (action == "sil")
             {
@@ -230,31 +369,55 @@ namespace AtelierDealership.Commands
                 }
 
                 int removedId = slots[bestIdx].SlotId;
+                string dId = slots[bestIdx].DealershipId;
                 slots.RemoveAt(bestIdx);
                 plugin.DataStore.SaveNow();
                 plugin.Showroom.RemoveSlotRuntime(removedId);
-                UnturnedChat.Say(player, $"Vitrin Slotu #{removedId} silindi.", Color.green);
+                UnturnedChat.Say(player, $"[{dId}] Vitrin Slotu #{removedId} silindi.", Color.green);
             }
             else if (action == "temizle")
             {
-                slots.Clear();
-                plugin.DataStore.SaveNow();
-                plugin.Showroom.RebuildAllShowroomVehicles();
-                UnturnedChat.Say(player, "Tüm vitrin slotları temizlendi.", Color.green);
+                string explicitId = args.Length >= 3 ? args[2] : null;
+                string dId = ResolveTargetDealershipId(player, plugin, explicitId);
+                if (dId != null)
+                {
+                    slots.RemoveAll(s => string.Equals(s.DealershipId, dId, StringComparison.OrdinalIgnoreCase));
+                    plugin.DataStore.SaveNow();
+                    plugin.Showroom.RemoveDealershipRuntimes(dId);
+                    UnturnedChat.Say(player, $"[{dId}] galerisinin tüm vitrin slotları temizlendi.", Color.green);
+                }
+                else
+                {
+                    slots.Clear();
+                    plugin.DataStore.SaveNow();
+                    plugin.Showroom.RebuildAllShowroomVehicles();
+                    UnturnedChat.Say(player, "Tüm galerilerin vitrin slotları temizlendi.", Color.green);
+                }
             }
             else if (action == "liste")
             {
-                UnturnedChat.Say(player, $"Toplam Vitrin Slotu: {slots.Count}", Color.cyan);
+                string explicitId = args.Length >= 3 ? args[2] : null;
+                string filterId = ResolveTargetDealershipId(player, plugin, explicitId);
+                UnturnedChat.Say(player, filterId != null ? $"[{filterId}] Vitrin Slotları:" : $"Tüm Vitrin Slotları ({slots.Count}):", Color.cyan);
                 for (int i = 0; i < slots.Count; i++)
                 {
                     ShowroomSlotData s = slots[i];
-                    UnturnedChat.Say(player, $"#{s.SlotId} | Kat: {s.Category} | Araç ID: {s.CurrentVehicleId} | ({s.X:F1}, {s.Z:F1})", Color.white);
+                    if (filterId != null && !string.Equals(s.DealershipId, filterId, StringComparison.OrdinalIgnoreCase)) continue;
+                    UnturnedChat.Say(player, $"[{s.DealershipId}] #{s.SlotId} | Kat: {s.Category} | Araç ID: {s.CurrentVehicleId}", Color.white);
                 }
             }
         }
 
-        private void HandleAddTestPoint(UnturnedPlayer player, AtelierDealershipPlugin plugin)
+        private void HandleAddTestPoint(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
         {
+            string explicitId = args.Length >= 2 ? args[1] : null;
+            string dId = ResolveTargetDealershipId(player, plugin, explicitId);
+            if (dId == null)
+            {
+                UnturnedChat.Say(player, "Bir galeri bölgesinin içinde durun veya ID yazın: /galeri testekle <galeriId>", Color.red);
+                return;
+            }
+
             List<SpawnPointData> list = plugin.DataStore.Data.TestPoints;
             int nextId = 1;
             for (int i = 0; i < list.Count; i++)
@@ -262,6 +425,7 @@ namespace AtelierDealership.Commands
 
             list.Add(new SpawnPointData
             {
+                DealershipId = dId,
                 Id = nextId,
                 X = player.Position.x,
                 Y = player.Position.y + 0.25f,
@@ -270,7 +434,7 @@ namespace AtelierDealership.Commands
             });
 
             plugin.DataStore.SaveNow();
-            UnturnedChat.Say(player, $"Test sürüşü noktası #{nextId} eklendi.", Color.green);
+            UnturnedChat.Say(player, $"[{dId}] Test sürüşü noktası #{nextId} eklendi.", Color.green);
         }
 
         private void HandleRemoveTestPoint(UnturnedPlayer player, AtelierDealershipPlugin plugin)
@@ -284,13 +448,40 @@ namespace AtelierDealership.Commands
             }
 
             int id = list[idx].Id;
+            string dId = list[idx].DealershipId;
             list.RemoveAt(idx);
             plugin.DataStore.SaveNow();
-            UnturnedChat.Say(player, $"Test sürüşü noktası #{id} silindi.", Color.green);
+            UnturnedChat.Say(player, $"[{dId}] Test sürüşü noktası #{id} silindi.", Color.green);
         }
 
-        private void HandleAddDeliveryPoint(UnturnedPlayer player, AtelierDealershipPlugin plugin)
+        private void HandleClearTestPoints(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
         {
+            string explicitId = args.Length >= 2 ? args[1] : null;
+            string dId = ResolveTargetDealershipId(player, plugin, explicitId);
+            if (dId != null)
+            {
+                plugin.DataStore.Data.TestPoints.RemoveAll(t => string.Equals(t.DealershipId, dId, StringComparison.OrdinalIgnoreCase));
+                plugin.DataStore.SaveNow();
+                UnturnedChat.Say(player, $"[{dId}] galerisinin test noktaları temizlendi.", Color.green);
+            }
+            else
+            {
+                plugin.DataStore.Data.TestPoints.Clear();
+                plugin.DataStore.SaveNow();
+                UnturnedChat.Say(player, "Tüm test pisti noktaları temizlendi.", Color.green);
+            }
+        }
+
+        private void HandleAddDeliveryPoint(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
+        {
+            string explicitId = args.Length >= 2 ? args[1] : null;
+            string dId = ResolveTargetDealershipId(player, plugin, explicitId);
+            if (dId == null)
+            {
+                UnturnedChat.Say(player, "Bir galeri bölgesinin içinde durun veya ID yazın: /galeri cikisekle <galeriId>", Color.red);
+                return;
+            }
+
             List<SpawnPointData> list = plugin.DataStore.Data.DeliveryPoints;
             int nextId = 1;
             for (int i = 0; i < list.Count; i++)
@@ -298,6 +489,7 @@ namespace AtelierDealership.Commands
 
             list.Add(new SpawnPointData
             {
+                DealershipId = dId,
                 Id = nextId,
                 X = player.Position.x,
                 Y = player.Position.y + 0.25f,
@@ -306,7 +498,7 @@ namespace AtelierDealership.Commands
             });
 
             plugin.DataStore.SaveNow();
-            UnturnedChat.Say(player, $"Araç teslimat (çıkış) noktası #{nextId} eklendi.", Color.green);
+            UnturnedChat.Say(player, $"[{dId}] Araç teslimat (çıkış) noktası #{nextId} eklendi.", Color.green);
         }
 
         private void HandleRemoveDeliveryPoint(UnturnedPlayer player, AtelierDealershipPlugin plugin)
@@ -320,16 +512,17 @@ namespace AtelierDealership.Commands
             }
 
             int id = list[idx].Id;
+            string dId = list[idx].DealershipId;
             list.RemoveAt(idx);
             plugin.DataStore.SaveNow();
-            UnturnedChat.Say(player, $"Teslimat noktası #{id} silindi.", Color.green);
+            UnturnedChat.Say(player, $"[{dId}] Teslimat noktası #{id} silindi.", Color.green);
         }
 
         private void HandlePool(UnturnedPlayer player, AtelierDealershipPlugin plugin, string[] args)
         {
             if (args.Length < 2)
             {
-                UnturnedChat.Say(player, "Kullanım: /galeri havuz <ekle <vehicleId> <fiyat> [kategori] [isim] | sil <vehicleId> | liste>", Color.yellow);
+                UnturnedChat.Say(player, "Kullanım: /galeri havuz <ekle | sil | galeri | liste>", Color.yellow);
                 return;
             }
 
@@ -356,16 +549,7 @@ namespace AtelierDealership.Commands
                     ? string.Join(" ", args, 5, args.Length - 5)
                     : (!string.IsNullOrWhiteSpace(resolvedName) ? resolvedName : asset.vehicleName);
 
-                VehiclePoolItem existing = null;
-                for (int i = 0; i < pool.Count; i++)
-                {
-                    if (pool[i].VehicleId == vehId)
-                    {
-                        existing = pool[i];
-                        break;
-                    }
-                }
-
+                VehiclePoolItem existing = FindPoolItem(pool, vehId);
                 if (existing != null)
                 {
                     existing.Price = price;
@@ -387,6 +571,36 @@ namespace AtelierDealership.Commands
                 plugin.DataStore.SaveNow();
                 UnturnedChat.Say(player, $"Havuz güncellendi: {customName} (ID: {vehId}) - {plugin.Configuration.Instance.CurrencySymbol}{price:N0} [{cat}]", Color.green);
             }
+            else if (action == "galeri")
+            {
+                if (args.Length < 4 || !ushort.TryParse(args[2], out ushort vehId))
+                {
+                    UnturnedChat.Say(player, "Kullanım: /galeri havuz galeri <vehicleId> <galeri1,galeri2 | hepsi>", Color.yellow);
+                    return;
+                }
+
+                VehiclePoolItem item = FindPoolItem(pool, vehId);
+                if (item == null)
+                {
+                    UnturnedChat.Say(player, $"Vehicle ID {vehId} havuzda bulunamadı!", Color.red);
+                    return;
+                }
+
+                if (item.DealershipIds == null) item.DealershipIds = new List<string>();
+                item.DealershipIds.Clear();
+
+                string target = args[3].Trim();
+                if (!string.Equals(target, "hepsi", StringComparison.OrdinalIgnoreCase) && target != "*")
+                {
+                    string[] split = target.Split(new[] { ',' }, StringSplitOptions.RemoveEmptyEntries);
+                    for (int i = 0; i < split.Length; i++)
+                        item.DealershipIds.Add(split[i].Trim().ToLowerInvariant());
+                }
+
+                plugin.DataStore.SaveNow();
+                string label = item.DealershipIds.Count == 0 ? "Tüm Galeriler" : string.Join(", ", item.DealershipIds.ToArray());
+                UnturnedChat.Say(player, $"{item.Name} artık sadece şu galerilerde çıkabilir: {label} (Güncellemek için /galeri yenile)", Color.green);
+            }
             else if (action == "sil")
             {
                 if (args.Length < 3 || !ushort.TryParse(args[2], out ushort vehId))
@@ -405,7 +619,8 @@ namespace AtelierDealership.Commands
                 for (int i = 0; i < pool.Count; i++)
                 {
                     VehiclePoolItem item = pool[i];
-                    UnturnedChat.Say(player, $"ID:{item.VehicleId} | {item.Name} | {plugin.Configuration.Instance.CurrencySymbol}{item.Price:N0} | Kat:{item.Category}", Color.white);
+                    string dTag = (item.DealershipIds != null && item.DealershipIds.Count > 0) ? string.Join(",", item.DealershipIds.ToArray()) : "Hepsi";
+                    UnturnedChat.Say(player, $"ID:{item.VehicleId} | {item.Name} | {plugin.Configuration.Instance.CurrencySymbol}{item.Price:N0} | Kat:{item.Category} | Galeri:{dTag}", Color.white);
                 }
             }
         }
@@ -418,17 +633,7 @@ namespace AtelierDealership.Commands
                 return;
             }
 
-            VehiclePoolItem poolItem = null;
-            List<VehiclePoolItem> pool = plugin.DataStore.Data.VehiclePool;
-            for (int i = 0; i < pool.Count; i++)
-            {
-                if (pool[i].VehicleId == mainId)
-                {
-                    poolItem = pool[i];
-                    break;
-                }
-            }
-
+            VehiclePoolItem poolItem = FindPoolItem(plugin.DataStore.Data.VehiclePool, mainId);
             if (poolItem == null)
             {
                 UnturnedChat.Say(player, $"Ana araç ID {mainId} havuzda bulunamadı!", Color.red);
@@ -489,17 +694,29 @@ namespace AtelierDealership.Commands
         {
             DealershipDatabase db = plugin.DataStore.Data;
             ulong myId = player.CSteamID.m_SteamID;
+            DealershipZoneData inside = plugin.DataStore.FindContainingDealership(player.Position);
 
-            UnturnedChat.Say(player,
-                $"Galeri: {(db.Zone.Enabled ? db.Zone.Name : "Tanımsız")} (R:{db.Zone.Radius}m) | Vitrin: {db.ShowroomSlots.Count} | Test: {db.TestPoints.Count} | Çıkış: {db.DeliveryPoints.Count} | Havuz: {db.VehiclePool.Count}",
-                Color.cyan);
+            if (inside == null)
+            {
+                HandleListDealerships(player, plugin);
+                return;
+            }
 
+            UnturnedChat.Say(player, $"Aktif Galeri: [{inside.Id}] {inside.Name} (R:{inside.Radius:F1}m) | Havuz: {db.VehiclePool.Count}", Color.cyan);
             for (int i = 0; i < db.TestPoints.Count; i++)
             {
                 SpawnPointData tp = db.TestPoints[i];
+                if (!string.Equals(tp.DealershipId, inside.Id, StringComparison.OrdinalIgnoreCase)) continue;
                 bool clear = VehicleReflectionHelper.IsSpawnPointClear(tp.GetPosition(), 2.8f, 1.8f, myId);
-                UnturnedChat.Say(player, $"  Test #{tp.Id}: {(clear ? "Müsait" : "DOLU (Yakında araç/oyuncu var)")} ({tp.X:F1}, {tp.Z:F1})", clear ? Color.green : Color.yellow);
+                UnturnedChat.Say(player, $"  Test #{tp.Id}: {(clear ? "Müsait" : "DOLU")} ({tp.X:F1}, {tp.Z:F1})", clear ? Color.green : Color.yellow);
             }
+        }
+
+        private static VehiclePoolItem FindPoolItem(List<VehiclePoolItem> pool, ushort vehId)
+        {
+            for (int i = 0; i < pool.Count; i++)
+                if (pool[i].VehicleId == vehId) return pool[i];
+            return null;
         }
 
         private void SendHelp(UnturnedPlayer player)
@@ -507,7 +724,8 @@ namespace AtelierDealership.Commands
             UnturnedChat.Say(player, "/galeri <bak | dene | bitir | satinal | sync>", Color.cyan);
             if (player.IsAdmin || player.HasPermission("galeri.admin"))
             {
-                UnturnedChat.Say(player, "Yetkili: /galeri <bolge | slot | testekle | testsil | testtemizle | cikisekle | cikissil | havuz | varyant | yenile | bilgi>", Color.yellow);
+                UnturnedChat.Say(player, "Galeri: /galeri <olustur <id> [yaricap] [ad] | sil <id> | liste>", Color.yellow);
+                UnturnedChat.Say(player, "Nokta: /galeri <slot | testekle | testsil | cikisekle | cikissil | havuz | yenile | bilgi>", Color.yellow);
             }
         }
 

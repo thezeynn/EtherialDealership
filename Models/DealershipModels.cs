@@ -7,6 +7,7 @@ namespace AtelierDealership.Models
 {
     public class DealershipZoneData
     {
+        public string Id { get; set; } = "merkez";
         public bool Enabled { get; set; }
         public string Name { get; set; } = "Merkez Oto Galeri";
         public float CenterX { get; set; }
@@ -19,6 +20,7 @@ namespace AtelierDealership.Models
 
     public class ShowroomSlotData
     {
+        public string DealershipId { get; set; } = "merkez";
         public int SlotId { get; set; }
         public string Category { get; set; } = "Genel";
         public float X { get; set; }
@@ -33,6 +35,7 @@ namespace AtelierDealership.Models
 
     public class SpawnPointData
     {
+        public string DealershipId { get; set; } = "merkez";
         public int Id { get; set; }
         public float X { get; set; }
         public float Y { get; set; }
@@ -57,6 +60,7 @@ namespace AtelierDealership.Models
         public string Category { get; set; } = "Genel";
         public decimal Price { get; set; } = 50000m;
         public int Weight { get; set; } = 10;
+        public List<string> DealershipIds { get; set; } = new List<string>();
         public List<VehicleColorVariant> ColorVariants { get; set; } = new List<VehicleColorVariant>();
     }
 
@@ -83,6 +87,7 @@ namespace AtelierDealership.Models
     public class DealershipDatabase
     {
         public DealershipZoneData Zone { get; set; } = new DealershipZoneData();
+        public List<DealershipZoneData> Dealerships { get; set; } = new List<DealershipZoneData>();
         public List<ShowroomSlotData> ShowroomSlots { get; set; } = new List<ShowroomSlotData>();
         public List<SpawnPointData> TestPoints { get; set; } = new List<SpawnPointData>();
         public List<SpawnPointData> DeliveryPoints { get; set; } = new List<SpawnPointData>();
