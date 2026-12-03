@@ -1,0 +1,7 @@
+C:\Users\Administrator\Desktop\AtelierDealership\obj\Release\AtelierDealership.csproj.AssemblyReference.cache
+C:\Users\Administrator\Desktop\AtelierDealership\obj\Release\AtelierDealership.GeneratedMSBuildEditorConfig.editorconfig
+C:\Users\Administrator\Desktop\AtelierDealership\obj\Release\AtelierDealership.AssemblyInfoInputs.cache
+C:\Users\Administrator\Desktop\AtelierDealership\obj\Release\AtelierDealership.AssemblyInfo.cs
+C:\Users\Administrator\Desktop\AtelierDealership\obj\Release\AtelierDealership.csproj.CoreCompileInputs.cache
+C:\Users\Administrator\Desktop\AtelierDealership\bin\AtelierDealership.dll
+C:\Users\Administrator\Desktop\AtelierDealership\obj\Release\AtelierDealership.dll
