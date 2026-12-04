@@ -13,7 +13,7 @@ using System.Reflection;
 [assembly: System.Reflection.AssemblyCompanyAttribute("AtelierDealership")]
 [assembly: System.Reflection.AssemblyConfigurationAttribute("Release")]
 [assembly: System.Reflection.AssemblyFileVersionAttribute("1.0.0.0")]
-[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+1fc1982aab8ac630ec90f3e95a12f1b07eed400c")]
+[assembly: System.Reflection.AssemblyInformationalVersionAttribute("1.0.0+4d83883ad5a2dfd52bbf1ab2c2adf05007cc8c93")]
 [assembly: System.Reflection.AssemblyProductAttribute("AtelierDealership")]
 [assembly: System.Reflection.AssemblyTitleAttribute("AtelierDealership")]
 [assembly: System.Reflection.AssemblyVersionAttribute("1.0.0.0")]

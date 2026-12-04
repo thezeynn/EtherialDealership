@@ -3,6 +3,7 @@ using System.Reflection;
 using AtelierDealership.Config;
 using Rocket.Core.Logging;
 using Rocket.Unturned.Player;
+using Steamworks;
 
 namespace AtelierDealership.Services
 {
@@ -75,6 +76,38 @@ namespace AtelierDealership.Services
             if (player.Experience < fallbackCost) return false;
             player.Experience -= fallbackCost;
             return true;
+        }
+
+        public bool TryDeposit(ulong steamId, decimal amount)
+        {
+            if (amount <= 0m) return true;
+
+            if (!IsExperienceMode() && EnsureUconomy())
+            {
+                try
+                {
+                    _mIncreaseBalance.Invoke(_uconomyDb, new object[] { steamId.ToString(), amount });
+                    return true;
+                }
+                catch (Exception ex)
+                {
+                    Logger.LogWarning("[AtelierDealership] Uconomy TryDeposit hatasi: " + ex.Message);
+                    return false;
+                }
+            }
+
+            try
+            {
+                UnturnedPlayer online = UnturnedPlayer.FromCSteamID(new CSteamID(steamId));
+                if (online != null && online.Player != null)
+                {
+                    online.Experience += (uint)Math.Floor(amount);
+                    return true;
+                }
+            }
+            catch { }
+
+            return false;
         }
 
         private bool IsExperienceMode()

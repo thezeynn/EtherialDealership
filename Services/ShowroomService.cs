@@ -269,7 +269,7 @@ namespace AtelierDealership.Services
                     }
 
                     if (rt.Vehicle.asset != null &&
-                        (rt.Vehicle.health < rt.Vehicle.asset.health || rt.Vehicle.batteryCharge < 9000 || rt.Vehicle.fuel < rt.FuelMax))
+                        (rt.Vehicle.health < rt.Vehicle.asset.health || rt.Vehicle.batteryCharge < 9000 || rt.Vehicle.fuel < rt.FuelMax || rt.Vehicle.tireAliveMask != byte.MaxValue))
                     {
                         VehicleReflectionHelper.FillVehicleStats(rt.Vehicle);
                     }

@@ -8,6 +8,7 @@ using Rocket.Unturned.Chat;
 using Rocket.Unturned.Player;
 using SDG.NetTransport;
 using SDG.Unturned;
+using Steamworks;
 using UnityEngine;
 
 namespace AtelierDealership.Services
@@ -61,6 +62,7 @@ namespace AtelierDealership.Services
 
             SendInit(player);
             SyncPlayerZoneAndVehicles(player);
+            SendPlayerVehicleListings(player);
         }
 
         public void HandlePlayerDisconnected(ulong steamId)
@@ -81,13 +83,20 @@ namespace AtelierDealership.Services
                 ulong steamId = sp.playerID.steamID.m_SteamID;
 
                 if (_store.Data.Dealerships.Count == 0)
-                {
                     SendVehiclesOnly(sp.player, null);
-                }
                 else if (_playerActiveDealership.TryGetValue(steamId, out string dId))
-                {
                     SendVehiclesOnly(sp.player, dId);
-                }
+            }
+        }
+
+        public void BroadcastListingsToAllPlayers()
+        {
+            if (Provider.clients == null) return;
+            for (int i = 0; i < Provider.clients.Count; i++)
+            {
+                SteamPlayer sp = Provider.clients[i];
+                if (sp == null || sp.player == null) continue;
+                SendPlayerVehicleListings(UnturnedPlayer.FromSteamPlayer(sp));
             }
         }
 
@@ -152,6 +161,7 @@ namespace AtelierDealership.Services
             {
                 SendInit(up);
                 SyncPlayerZoneAndVehicles(up);
+                SendPlayerVehicleListings(up);
             }
             else if (cmd == "TRY" && parts.Length >= 2 && uint.TryParse(parts[1], out uint tryId))
             {
@@ -169,6 +179,41 @@ namespace AtelierDealership.Services
                 ushort varId = parts.Length >= 4 && ushort.TryParse(parts[3], out ushort v2) ? v2 : (ushort)0;
                 string customPlate = parts.Length >= 5 ? DecodeB64(parts[4]) : null;
                 ProcessBuyRequest(up, buyId, hex, varId, customPlate);
+            }
+            else if (cmd == "LIST_SALE" && parts.Length >= 3 &&
+                     uint.TryParse(parts[1], out uint listId) &&
+                     decimal.TryParse(parts[2], NumberStyles.Float, CultureInfo.InvariantCulture, out decimal salePrice))
+            {
+                bool ok = _ownership.TrySetVehicleForSale(up, listId, true, salePrice, out string msg);
+                NotifyPlayer(up, msg, isError: !ok);
+            }
+            else if (cmd == "CANCEL_SALE" && parts.Length >= 2 && uint.TryParse(parts[1], out uint cancelId))
+            {
+                bool ok = _ownership.TrySetVehicleForSale(up, cancelId, false, 0m, out string msg);
+                NotifyPlayer(up, msg, isError: !ok);
+            }
+            else if (cmd == "BUY_P2P" && parts.Length >= 2 && uint.TryParse(parts[1], out uint p2pId))
+            {
+                if (_ownership.TryBuyPlayerVehicle(up, p2pId, out string err, out OwnedVehicleRecord rec, out decimal payout, out ulong oldOwner, out decimal paid))
+                {
+                    SendInit(up);
+                    NotifyPlayer(up, $"{rec.VehicleName} [{rec.LicensePlate}] aracını {_config.CurrencySymbol}{paid:N0} karşılığında satın aldın! Plaka sana devredildi.", isError: false);
+
+                    try
+                    {
+                        UnturnedPlayer seller = UnturnedPlayer.FromCSteamID(new CSteamID(oldOwner));
+                        if (seller != null && seller.Player != null)
+                        {
+                            SendInit(seller);
+                            NotifyPlayer(seller, $"[{rec.LicensePlate}] plakalı aracın {up.CharacterName} tarafından {_config.CurrencySymbol}{payout:N0}'e satın alındı!", isError: false);
+                        }
+                    }
+                    catch { }
+                }
+                else
+                {
+                    NotifyPlayer(up, err, isError: true);
+                }
             }
         }
 
@@ -231,24 +276,24 @@ namespace AtelierDealership.Services
 
         public void SendTestStarted(ulong steamId, ActiveTestSession session)
         {
-            Player p = PlayerTool.getPlayer(new Steamworks.CSteamID(steamId));
+            Player p = PlayerTool.getPlayer(new CSteamID(steamId));
             if (p == null) return;
             SendPacket(p, $"TEST_START|{session.VehicleInstanceId}|{EncodeB64(session.VehicleDisplayName)}|{Math.Max(1, _config.TestDriveDurationSeconds)}");
         }
 
         public void SendTestTick(ulong steamId, int remainingSeconds)
         {
-            Player p = PlayerTool.getPlayer(new Steamworks.CSteamID(steamId));
+            Player p = PlayerTool.getPlayer(new CSteamID(steamId));
             if (p == null) return;
             SendPacket(p, $"TEST_TICK|{remainingSeconds}");
         }
 
         public void SendTestEnded(ulong steamId, string reason)
         {
-            Player p = PlayerTool.getPlayer(new Steamworks.CSteamID(steamId));
+            Player p = PlayerTool.getPlayer(new CSteamID(steamId));
             if (p == null) return;
             SendPacket(p, $"TEST_END|{EncodeB64(reason ?? "")}");
-            UnturnedChat.Say(new Steamworks.CSteamID(steamId), reason, Color.green);
+            UnturnedChat.Say(new CSteamID(steamId), reason, Color.green);
         }
 
         private void SyncPlayerZoneAndVehicles(UnturnedPlayer player)
@@ -292,6 +337,12 @@ namespace AtelierDealership.Services
                 return false;
             }
 
+            if (_config.CloseAtNight && VehicleReflectionHelper.IsNighttime())
+            {
+                error = _config.NightClosedMessage;
+                return false;
+            }
+
             if (!_showroom.TryGetByInstanceId(instanceId, out runtime) || runtime.Vehicle == null)
             {
                 error = "Bu araç artık vitrinde bulunmuyor.";
@@ -329,8 +380,29 @@ namespace AtelierDealership.Services
             decimal bal = _economy.GetBalance(player);
             int admin = player.IsAdmin ? 1 : 0;
             int customAllowed = _config.AllowCustomLicensePlates ? 1 : 0;
+            int closeAtNight = _config.CloseAtNight ? 1 : 0;
             SendPacket(player.Player,
-                $"INIT|{bal.ToString(CultureInfo.InvariantCulture)}|{admin}|{EncodeB64(_config.CurrencySymbol)}|{_config.TestDriveDurationSeconds}|{_config.LicensePlateItemId}|{customAllowed}|{_config.CustomPlatePrice3Digit.ToString(CultureInfo.InvariantCulture)}|{_config.CustomPlatePrice2Digit.ToString(CultureInfo.InvariantCulture)}|{EncodeB64(_ownership.GetCityCode())}");
+                $"INIT|{bal.ToString(CultureInfo.InvariantCulture)}|{admin}|{EncodeB64(_config.CurrencySymbol)}|{_config.TestDriveDurationSeconds}|{_config.LicensePlateItemId}|{customAllowed}|{_config.CustomPlatePrice3Digit.ToString(CultureInfo.InvariantCulture)}|{_config.CustomPlatePrice2Digit.ToString(CultureInfo.InvariantCulture)}|{EncodeB64(_ownership.GetCityCode())}|{closeAtNight}");
+        }
+
+        private void SendPlayerVehicleListings(UnturnedPlayer player)
+        {
+            if (player == null || player.Player == null) return;
+
+            List<uint> mine = _ownership.GetOwnedVehicleIdsForPlayer(player.CSteamID.m_SteamID);
+            SendPacket(player.Player, "MY_VEHICLES|" + string.Join(",", mine.ToArray()));
+
+            List<OwnedVehicleRecord> listings = _ownership.GetAllForSaleVehicles();
+            StringBuilder sb = new StringBuilder(256);
+            for (int i = 0; i < listings.Count; i++)
+            {
+                OwnedVehicleRecord r = listings[i];
+                sb.Append(r.InstanceId).Append(';')
+                  .Append(r.SalePrice.ToString(CultureInfo.InvariantCulture)).Append(';')
+                  .Append(EncodeB64(r.OwnerName)).Append(';')
+                  .Append(EncodeB64(r.LicensePlate)).Append('\n');
+            }
+            SendPacket(player.Player, "FOR_SALE|" + sb.ToString());
         }
 
         private void SendZoneAndVehicles(UnturnedPlayer player, DealershipZoneData zone)

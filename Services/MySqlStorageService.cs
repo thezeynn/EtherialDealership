@@ -112,10 +112,54 @@ namespace AtelierDealership.Services
                 LicensePlate = rec.LicensePlate,
                 OwnerSteamId = rec.OwnerSteamId,
                 OwnerName = rec.OwnerName,
-                PurchasedAtUtc = rec.PurchasedAtUtc
+                PurchasedAtUtc = rec.PurchasedAtUtc,
+                IsForSale = rec.IsForSale,
+                SalePrice = rec.SalePrice
             };
 
             _writeQueue.Enqueue(conn => InsertOwnedRecord(conn, copy));
+            _signal.Set();
+        }
+
+        public void EnqueueUpdateSaleState(uint instanceId, bool isForSale, decimal salePrice)
+        {
+            if (!IsActive) return;
+
+            _writeQueue.Enqueue(conn =>
+            {
+                using (DbCommand cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = $"UPDATE `{TableOwned}` SET is_for_sale = @sale, sale_price = @price WHERE instance_id = @iid;";
+                    AddParam(cmd, "@sale", isForSale ? 1 : 0);
+                    AddParam(cmd, "@price", salePrice);
+                    AddParam(cmd, "@iid", instanceId);
+                    cmd.ExecuteNonQuery();
+                }
+            });
+            _signal.Set();
+        }
+
+        public void EnqueueTransferOwnership(OwnedVehicleRecord rec)
+        {
+            if (!IsActive || rec == null) return;
+
+            uint iid = rec.InstanceId;
+            ulong sid = rec.OwnerSteamId;
+            string oname = rec.OwnerName ?? "";
+            DateTime dt = rec.PurchasedAtUtc;
+
+            _writeQueue.Enqueue(conn =>
+            {
+                using (DbCommand cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = $"UPDATE `{TableOwned}` SET owner_steam_id = @sid, owner_name = @oname, is_for_sale = 0, sale_price = 0, purchased_at_utc = @dt WHERE instance_id = @iid;";
+                    AddParam(cmd, "@sid", sid);
+                    AddParam(cmd, "@oname", oname);
+                    AddParam(cmd, "@dt", dt);
+                    AddParam(cmd, "@iid", iid);
+                    cmd.ExecuteNonQuery();
+                }
+            });
             _signal.Set();
         }
 
@@ -231,12 +275,17 @@ namespace AtelierDealership.Services
                     "`owner_steam_id` BIGINT UNSIGNED NOT NULL," +
                     "`owner_name` VARCHAR(64) NOT NULL," +
                     "`purchased_at_utc` DATETIME NOT NULL," +
+                    "`is_for_sale` TINYINT(1) NOT NULL DEFAULT 0," +
+                    "`sale_price` DECIMAL(18,2) NOT NULL DEFAULT 0," +
                     "UNIQUE KEY `uq_plate_key` (`plate_key`)," +
                     "KEY `idx_instance_id` (`instance_id`)," +
                     "KEY `idx_owner_steam_id` (`owner_steam_id`)" +
                     ") ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;";
                 cmd.ExecuteNonQuery();
             }
+
+            TryAddColumn(conn, TableOwned, "is_for_sale", "TINYINT(1) NOT NULL DEFAULT 0");
+            TryAddColumn(conn, TableOwned, "sale_price", "DECIMAL(18,2) NOT NULL DEFAULT 0");
 
             using (DbCommand cmd = conn.CreateCommand())
             {
@@ -258,11 +307,24 @@ namespace AtelierDealership.Services
             }
         }
 
+        private static void TryAddColumn(DbConnection conn, string table, string colName, string colDef)
+        {
+            try
+            {
+                using (DbCommand cmd = conn.CreateCommand())
+                {
+                    cmd.CommandText = $"ALTER TABLE `{table}` ADD COLUMN `{colName}` {colDef};";
+                    cmd.ExecuteNonQuery();
+                }
+            }
+            catch { }
+        }
+
         private void LoadAllOwned(DbConnection conn)
         {
             using (DbCommand cmd = conn.CreateCommand())
             {
-                cmd.CommandText = $"SELECT instance_id, vehicle_id, vehicle_name, license_plate, owner_steam_id, owner_name, purchased_at_utc FROM `{TableOwned}`;";
+                cmd.CommandText = $"SELECT instance_id, vehicle_id, vehicle_name, license_plate, owner_steam_id, owner_name, purchased_at_utc, is_for_sale, sale_price FROM `{TableOwned}`;";
                 using (DbDataReader reader = cmd.ExecuteReader())
                 {
                     while (reader.Read())
@@ -275,7 +337,9 @@ namespace AtelierDealership.Services
                             LicensePlate = reader.IsDBNull(3) ? "" : reader.GetString(3),
                             OwnerSteamId = Convert.ToUInt64(reader.GetValue(4)),
                             OwnerName = reader.IsDBNull(5) ? "" : reader.GetString(5),
-                            PurchasedAtUtc = reader.IsDBNull(6) ? DateTime.UtcNow : Convert.ToDateTime(reader.GetValue(6))
+                            PurchasedAtUtc = reader.IsDBNull(6) ? DateTime.UtcNow : Convert.ToDateTime(reader.GetValue(6)),
+                            IsForSale = !reader.IsDBNull(7) && Convert.ToInt32(reader.GetValue(7)) != 0,
+                            SalePrice = reader.IsDBNull(8) ? 0m : Convert.ToDecimal(reader.GetValue(8))
                         });
                     }
                 }
@@ -288,9 +352,9 @@ namespace AtelierDealership.Services
             using (DbCommand cmd = conn.CreateCommand())
             {
                 cmd.CommandText =
-                    $"INSERT INTO `{TableOwned}` (instance_id, vehicle_id, vehicle_name, license_plate, plate_key, owner_steam_id, owner_name, purchased_at_utc) " +
-                    "VALUES (@iid, @vid, @vname, @plate, @pkey, @sid, @oname, @dt) " +
-                    "ON DUPLICATE KEY UPDATE instance_id = VALUES(instance_id), owner_steam_id = VALUES(owner_steam_id), owner_name = VALUES(owner_name);";
+                    $"INSERT INTO `{TableOwned}` (instance_id, vehicle_id, vehicle_name, license_plate, plate_key, owner_steam_id, owner_name, purchased_at_utc, is_for_sale, sale_price) " +
+                    "VALUES (@iid, @vid, @vname, @plate, @pkey, @sid, @oname, @dt, @sale, @sprice) " +
+                    "ON DUPLICATE KEY UPDATE instance_id = VALUES(instance_id), owner_steam_id = VALUES(owner_steam_id), owner_name = VALUES(owner_name), is_for_sale = VALUES(is_for_sale), sale_price = VALUES(sale_price);";
                 AddParam(cmd, "@iid", rec.InstanceId);
                 AddParam(cmd, "@vid", (int)rec.VehicleId);
                 AddParam(cmd, "@vname", rec.VehicleName ?? "");
@@ -299,6 +363,8 @@ namespace AtelierDealership.Services
                 AddParam(cmd, "@sid", rec.OwnerSteamId);
                 AddParam(cmd, "@oname", rec.OwnerName ?? "");
                 AddParam(cmd, "@dt", rec.PurchasedAtUtc);
+                AddParam(cmd, "@sale", rec.IsForSale ? 1 : 0);
+                AddParam(cmd, "@sprice", rec.SalePrice);
                 cmd.ExecuteNonQuery();
             }
         }

@@ -73,6 +73,8 @@ namespace AtelierDealership.Models
         public ulong OwnerSteamId { get; set; }
         public string OwnerName { get; set; } = "";
         public DateTime PurchasedAtUtc { get; set; }
+        public bool IsForSale { get; set; }
+        public decimal SalePrice { get; set; }
     }
 
     public class PendingReturnData
@@ -82,6 +84,13 @@ namespace AtelierDealership.Models
         public float Y { get; set; }
         public float Z { get; set; }
         public float Yaw { get; set; }
+    }
+
+    public class PendingPayoutData
+    {
+        public ulong SteamId { get; set; }
+        public decimal Amount { get; set; }
+        public string Reason { get; set; } = "";
     }
 
     public class DealershipDatabase
@@ -94,6 +103,7 @@ namespace AtelierDealership.Models
         public List<VehiclePoolItem> VehiclePool { get; set; } = new List<VehiclePoolItem>();
         public List<OwnedVehicleRecord> OwnedVehicles { get; set; } = new List<OwnedVehicleRecord>();
         public List<PendingReturnData> PendingReturns { get; set; } = new List<PendingReturnData>();
+        public List<PendingPayoutData> PendingPayouts { get; set; } = new List<PendingPayoutData>();
         public int NextPlateNumber { get; set; } = 1;
     }
 

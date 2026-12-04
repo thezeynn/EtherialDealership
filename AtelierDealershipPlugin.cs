@@ -18,8 +18,8 @@ namespace AtelierDealership
         public static AtelierDealershipPlugin Instance { get; private set; }
 
         public DealershipDataStore DataStore { get; private set; }
-        public EconomyService Economy { get; private set; }
         public MySqlStorageService MySqlStorage { get; private set; }
+        public EconomyService Economy { get; private set; }
         public ShowroomService Showroom { get; private set; }
         public TestDriveService TestDrive { get; private set; }
         public OwnershipService Ownership { get; private set; }
@@ -45,6 +45,7 @@ namespace AtelierDealership
             ClientBridge = new ClientBridgeService(Configuration.Instance, DataStore, Economy, Showroom, TestDrive, Ownership);
 
             Showroom.OnShowroomChanged += ClientBridge.BroadcastShowroomToZonePlayers;
+            Ownership.OnOwnershipOrListingsChanged += ClientBridge.BroadcastListingsToAllPlayers;
             TestDrive.OnTestStarted += ClientBridge.SendTestStarted;
             TestDrive.OnTestTick += ClientBridge.SendTestTick;
             TestDrive.OnTestEnded += ClientBridge.SendTestEnded;
@@ -71,6 +72,7 @@ namespace AtelierDealership
             BarricadeManager.onDamageBarricadeRequested += OnDamageBarricadeRequested;
 
             EffectManager.onEffectTextCommitted += ClientBridge.HandleEffectTextCommitted;
+            VehicleEventGuard.Install();
 
             if (Level.isLoaded)
                 ScheduleWorldInit(0.2f);
@@ -86,8 +88,10 @@ namespace AtelierDealership
                 _worldInitRoutine = null;
             }
 
+            VehicleEventGuard.Uninstall();
             TestDrive?.EndAllImmediate();
             Showroom?.ClearAllShowroomVehicles(notify: false);
+            DataStore?.SaveNow();
             MySqlStorage?.Shutdown();
 
             Level.onLevelLoaded -= OnLevelLoaded;
@@ -115,6 +119,7 @@ namespace AtelierDealership
             {
                 EffectManager.onEffectTextCommitted -= ClientBridge.HandleEffectTextCommitted;
                 if (Showroom != null) Showroom.OnShowroomChanged -= ClientBridge.BroadcastShowroomToZonePlayers;
+                if (Ownership != null) Ownership.OnOwnershipOrListingsChanged -= ClientBridge.BroadcastListingsToAllPlayers;
                 if (TestDrive != null)
                 {
                     TestDrive.OnTestStarted -= ClientBridge.SendTestStarted;
@@ -125,6 +130,13 @@ namespace AtelierDealership
 
             Instance = null;
             Rocket.Core.Logging.Logger.Log("[AtelierDealership] Kapatildi.");
+        }
+
+        public static bool IsProtectedVehicle(InteractableVehicle vehicle)
+        {
+            if (vehicle == null || Instance == null) return false;
+            return (Instance.Showroom != null && Instance.Showroom.IsShowroomVehicle(vehicle.instanceID))
+                || (Instance.TestDrive != null && Instance.TestDrive.IsTestVehicle(vehicle.instanceID));
         }
 
         private void Update()
@@ -174,6 +186,7 @@ namespace AtelierDealership
         private void OnPlayerConnected(UnturnedPlayer player)
         {
             TestDrive.HandlePlayerConnected(player);
+            Ownership.DeliverPendingPayouts(player);
             ClientBridge.EnsureBridgeForPlayer(player);
         }
 
@@ -253,7 +266,7 @@ namespace AtelierDealership
         {
             if (!shouldAllow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
                 shouldAllow = false;
         }
 
@@ -261,7 +274,7 @@ namespace AtelierDealership
         {
             if (!shouldAllow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
             {
                 pendingTotalDamage = 0;
                 canRepair = false;
@@ -273,7 +286,7 @@ namespace AtelierDealership
         {
             if (!shouldAllow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
                 shouldAllow = false;
         }
 
@@ -281,7 +294,7 @@ namespace AtelierDealership
         {
             if (!shouldAllow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
                 shouldAllow = false;
         }
 
@@ -289,15 +302,18 @@ namespace AtelierDealership
         {
             if (!shouldAllow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
+            {
+                desiredAmount = 0;
                 shouldAllow = false;
+            }
         }
 
         private void OnVehicleLockpicked(InteractableVehicle vehicle, Player instigator, ref bool allow)
         {
             if (!allow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
                 allow = false;
         }
 
@@ -305,7 +321,7 @@ namespace AtelierDealership
         {
             if (!allow || vehicle == null) return;
 
-            if (Showroom.IsShowroomVehicle(vehicle.instanceID) || TestDrive.IsTestVehicle(vehicle.instanceID))
+            if (IsProtectedVehicle(vehicle))
                 allow = false;
         }
 
@@ -326,7 +342,7 @@ namespace AtelierDealership
             if (hit != null)
             {
                 InteractableVehicle hitVeh = hit.GetComponentInParent<InteractableVehicle>();
-                if (hitVeh != null && (Showroom.IsShowroomVehicle(hitVeh.instanceID) || TestDrive.IsTestVehicle(hitVeh.instanceID)))
+                if (hitVeh != null && IsProtectedVehicle(hitVeh))
                 {
                     shouldAllow = false;
                     return;

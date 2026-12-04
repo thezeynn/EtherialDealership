@@ -35,7 +35,17 @@ namespace AtelierDealership.Config
         public bool AllowCustomLicensePlates { get; set; } = true;
         public decimal CustomPlatePrice3Digit { get; set; } = 15000m;
         public decimal CustomPlatePrice2Digit { get; set; } = 25000m;
-        
+
+        // Oyuncular Arası (2. El) Araç Satışı Ayarları
+        public bool AllowPlayerToPlayerSale { get; set; } = true;
+        public decimal MinPlayerSalePrice { get; set; } = 1000m;
+        public decimal MaxPlayerSalePrice { get; set; } = 50000000m;
+        public decimal PlayerSaleTaxPercent { get; set; } = 0m;
+
+        // Akşam Kapanma Ayarları
+        public bool CloseAtNight { get; set; } = true;
+        public string NightClosedMessage { get; set; } = "Galeri akşam/gece saatlerinde kapalıdır! Sabah tekrar bekleriz.";
+
         // Depolama Ayarları ("Json" veya "MySql")
         public string StorageMode { get; set; } = "Json";
         public string MySqlHost { get; set; } = "127.0.0.1";
@@ -44,7 +54,7 @@ namespace AtelierDealership.Config
         public string MySqlUsername { get; set; } = "root";
         public string MySqlPassword { get; set; } = "";
         public string MySqlTablePrefix { get; set; } = "dealership_";
-        
+
         // Client UI Bridge Effect Ayarları
         public ushort BridgeEffectId { get; set; } = 0;
         public short BridgeEffectKey { get; set; } = 25405;
@@ -81,6 +91,14 @@ namespace AtelierDealership.Config
             AllowCustomLicensePlates = true;
             CustomPlatePrice3Digit = 15000m;
             CustomPlatePrice2Digit = 25000m;
+
+            AllowPlayerToPlayerSale = true;
+            MinPlayerSalePrice = 1000m;
+            MaxPlayerSalePrice = 50000000m;
+            PlayerSaleTaxPercent = 0m;
+
+            CloseAtNight = true;
+            NightClosedMessage = "Galeri akşam/gece saatlerinde kapalıdır! Sabah tekrar bekleriz.";
 
             StorageMode = "Json";
             MySqlHost = "127.0.0.1";

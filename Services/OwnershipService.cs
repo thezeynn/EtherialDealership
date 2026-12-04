@@ -24,6 +24,8 @@ namespace AtelierDealership.Services
         private readonly System.Random _plateRng = new System.Random();
         private float _nextCleanupAt;
 
+        public event System.Action OnOwnershipOrListingsChanged;
+
         public OwnershipService(
             DealershipConfig config,
             DealershipDataStore store,
@@ -115,6 +117,28 @@ namespace AtelierDealership.Services
             string key = NormalizePlateKey(plateInput);
             if (string.IsNullOrEmpty(key)) return false;
             return _ownedByPlate.TryGetValue(key, out record);
+        }
+
+        public List<uint> GetOwnedVehicleIdsForPlayer(ulong steamId)
+        {
+            List<uint> res = new List<uint>();
+            foreach (var kv in _ownedByInstanceId)
+            {
+                if (kv.Value.OwnerSteamId == steamId)
+                    res.Add(kv.Key);
+            }
+            return res;
+        }
+
+        public List<OwnedVehicleRecord> GetAllForSaleVehicles()
+        {
+            List<OwnedVehicleRecord> res = new List<OwnedVehicleRecord>();
+            foreach (var kv in _ownedByInstanceId)
+            {
+                if (kv.Value.IsForSale && kv.Value.SalePrice > 0m)
+                    res.Add(kv.Value);
+            }
+            return res;
         }
 
         public bool ValidateCustomPlate(string rawInput, out string formattedPlate, out decimal extraFee, out string error)
@@ -301,7 +325,9 @@ namespace AtelierDealership.Services
                 LicensePlate = assignedPlate,
                 OwnerSteamId = player.CSteamID.m_SteamID,
                 OwnerName = player.CharacterName,
-                PurchasedAtUtc = DateTime.UtcNow
+                PurchasedAtUtc = DateTime.UtcNow,
+                IsForSale = false,
+                SalePrice = 0m
             };
 
             _ownedByInstanceId[purchased.instanceID] = record;
@@ -336,9 +362,203 @@ namespace AtelierDealership.Services
                 }
             }
 
+            OnOwnershipOrListingsChanged?.Invoke();
             _showroom.OnSlotPurchased(slot);
             spawnedVehicle = purchased;
             return true;
+        }
+
+        public bool TrySetVehicleForSale(UnturnedPlayer seller, uint instanceId, bool forSale, decimal price, out string message)
+        {
+            message = null;
+            if (seller == null || seller.Player == null) { message = "Oyuncu bulunamadı."; return false; }
+            if (!_config.AllowPlayerToPlayerSale) { message = "Oyuncular arası araç satışı kapalı."; return false; }
+
+            if (!IsOwnedVehicle(instanceId, out OwnedVehicleRecord rec))
+            {
+                message = "Bu araç galeri sistemine kayıtlı değil.";
+                return false;
+            }
+
+            if (rec.OwnerSteamId != seller.CSteamID.m_SteamID && !seller.IsAdmin)
+            {
+                message = "Sadece aracın sahibi satışa çıkarabilir!";
+                return false;
+            }
+
+            InteractableVehicle veh = FindLiveVehicle(instanceId);
+            if (veh == null || veh.isDead || veh.isExploded)
+            {
+                message = "Araç bulunamadı veya hasarlı.";
+                return false;
+            }
+
+            float maxDist = _config.MaxInteractDistance;
+            if ((seller.Position - veh.transform.position).sqrMagnitude > maxDist * maxDist)
+            {
+                message = "Araca yeterince yakın değilsin!";
+                return false;
+            }
+
+            if (forSale)
+            {
+                if (IsAnyPassengerInside(veh))
+                {
+                    message = "Araç içinde birisi otururken satışa koyamazsın!";
+                    return false;
+                }
+
+                if (price < _config.MinPlayerSalePrice || price > _config.MaxPlayerSalePrice)
+                {
+                    message = $"Fiyat {_config.CurrencySymbol}{_config.MinPlayerSalePrice:N0} ile {_config.CurrencySymbol}{_config.MaxPlayerSalePrice:N0} arasında olmalıdır.";
+                    return false;
+                }
+
+                rec.IsForSale = true;
+                rec.SalePrice = Math.Round(price, 0);
+                VehicleManager.ServerSetVehicleLock(veh, new CSteamID(rec.OwnerSteamId), CSteamID.Nil, true);
+                message = $"[{rec.LicensePlate}] plakalı aracın {_config.CurrencySymbol}{rec.SalePrice:N0} fiyatla satışa çıkarıldı!";
+            }
+            else
+            {
+                rec.IsForSale = false;
+                rec.SalePrice = 0m;
+                message = $"[{rec.LicensePlate}] plakalı aracın satıştan kaldırıldı.";
+            }
+
+            if (_mySql != null && _mySql.IsActive)
+                _mySql.EnqueueUpdateSaleState(rec.InstanceId, rec.IsForSale, rec.SalePrice);
+            else
+                _store.MarkDirty();
+
+            OnOwnershipOrListingsChanged?.Invoke();
+            return true;
+        }
+
+        public bool TryBuyPlayerVehicle(UnturnedPlayer buyer, uint instanceId, out string error, out OwnedVehicleRecord transferred, out decimal sellerPayout, out ulong oldOwnerId, out decimal salePricePaid)
+        {
+            error = null;
+            transferred = null;
+            sellerPayout = 0m;
+            oldOwnerId = 0;
+            salePricePaid = 0m;
+
+            if (buyer == null || buyer.Player == null) { error = "Alıcı bulunamadı."; return false; }
+            if (!_config.AllowPlayerToPlayerSale) { error = "Oyuncular arası araç satışı kapalı."; return false; }
+
+            if (!IsOwnedVehicle(instanceId, out OwnedVehicleRecord rec) || !rec.IsForSale || rec.SalePrice <= 0m)
+            {
+                error = "Bu araç artık satılık değil!";
+                return false;
+            }
+
+            if (rec.OwnerSteamId == buyer.CSteamID.m_SteamID)
+            {
+                error = "Kendi aracını satın alamazsın!";
+                return false;
+            }
+
+            InteractableVehicle veh = FindLiveVehicle(instanceId);
+            if (veh == null || veh.isDead || veh.isExploded)
+            {
+                error = "Araç artık mevcut değil.";
+                return false;
+            }
+
+            float maxDist = _config.MaxInteractDistance;
+            if ((buyer.Position - veh.transform.position).sqrMagnitude > maxDist * maxDist)
+            {
+                error = "Satın almak için aracın yanına yaklaşmalısın!";
+                return false;
+            }
+
+            if (IsAnyPassengerInside(veh))
+            {
+                error = "Araç içinde birisi varken satın alınamaz!";
+                return false;
+            }
+
+            salePricePaid = rec.SalePrice;
+            if (!IsFreeAdmin(buyer))
+            {
+                if (_economy.GetBalance(buyer) < salePricePaid)
+                {
+                    error = $"Yetersiz bakiye! Gereken: {_config.CurrencySymbol}{salePricePaid:N0}";
+                    return false;
+                }
+                if (!_economy.TryWithdraw(buyer, salePricePaid))
+                {
+                    error = "Ödeme işlemi başarısız!";
+                    return false;
+                }
+            }
+
+            decimal taxRate = Math.Min(50m, Math.Max(0m, _config.PlayerSaleTaxPercent)) / 100m;
+            sellerPayout = Math.Round(salePricePaid * (1m - taxRate), 2);
+            oldOwnerId = rec.OwnerSteamId;
+
+            if (!_economy.TryDeposit(oldOwnerId, sellerPayout))
+            {
+                _store.Data.PendingPayouts.Add(new PendingPayoutData
+                {
+                    SteamId = oldOwnerId,
+                    Amount = sellerPayout,
+                    Reason = $"[{rec.LicensePlate}] {rec.VehicleName} 2. el araç satış geliri"
+                });
+                _store.MarkDirty();
+            }
+
+            rec.OwnerSteamId = buyer.CSteamID.m_SteamID;
+            rec.OwnerName = buyer.CharacterName;
+            rec.IsForSale = false;
+            rec.SalePrice = 0m;
+            rec.PurchasedAtUtc = DateTime.UtcNow;
+
+            VehicleManager.ServerSetVehicleLock(veh, buyer.CSteamID, CSteamID.Nil, true);
+
+            if (_config.AutoAttachLicensePlate && _config.LicensePlateItemId != 0 &&
+                (_config.AttachFrontLicensePlate || _config.AttachRearLicensePlate))
+            {
+                VehicleReflectionHelper.AttachLicensePlatesToVehicle(
+                    veh, _config.LicensePlateItemId, rec.LicensePlate, buyer.CSteamID.m_SteamID,
+                    _config.AttachFrontLicensePlate, _config.AttachRearLicensePlate, _config.FlipLicensePlate180, out _);
+            }
+
+            if (_mySql != null && _mySql.IsActive)
+            {
+                _mySql.EnqueueTransferOwnership(rec);
+                _mySql.EnqueueInsertPurchaseLog(rec, IsFreeAdmin(buyer) ? 0m : salePricePaid, false);
+            }
+            else
+            {
+                _store.MarkDirty();
+            }
+
+            transferred = rec;
+            OnOwnershipOrListingsChanged?.Invoke();
+            return true;
+        }
+
+        public void DeliverPendingPayouts(UnturnedPlayer player)
+        {
+            if (player == null || _store.Data.PendingPayouts.Count == 0) return;
+            ulong sid = player.CSteamID.m_SteamID;
+            bool changed = false;
+
+            for (int i = _store.Data.PendingPayouts.Count - 1; i >= 0; i--)
+            {
+                PendingPayoutData p = _store.Data.PendingPayouts[i];
+                if (p.SteamId != sid) continue;
+
+                if (_economy.TryDeposit(sid, p.Amount))
+                {
+                    _store.Data.PendingPayouts.RemoveAt(i);
+                    changed = true;
+                    UnturnedChat.Say(player, $"Bekleyen araç satış ödemeniz yatırıldı: +{_config.CurrencySymbol}{p.Amount:N0} ({p.Reason})", Color.green);
+                }
+            }
+
+            if (changed) _store.MarkDirty();
         }
 
         public bool TryReissuePlate(UnturnedPlayer player, InteractableVehicle vehicle, out string message)
@@ -485,6 +705,7 @@ namespace AtelierDealership.Services
                     activeIds.Add(v.instanceID);
             }
 
+            bool anyRemoved = false;
             bool useMySql = _mySql != null && _mySql.IsActive;
             if (useMySql)
             {
@@ -499,6 +720,7 @@ namespace AtelierDealership.Services
                 }
                 if (toRemove != null)
                 {
+                    anyRemoved = true;
                     for (int i = 0; i < toRemove.Count; i++)
                     {
                         uint id = toRemove[i];
@@ -512,7 +734,6 @@ namespace AtelierDealership.Services
             else
             {
                 List<OwnedVehicleRecord> list = _store.Data.OwnedVehicles;
-                bool changed = false;
                 for (int i = list.Count - 1; i >= 0; i--)
                 {
                     if (!activeIds.Contains(list[i].InstanceId))
@@ -520,13 +741,38 @@ namespace AtelierDealership.Services
                         _ownedByInstanceId.Remove(list[i].InstanceId);
                         _ownedByPlate.Remove(NormalizePlateKey(list[i].LicensePlate));
                         list.RemoveAt(i);
-                        changed = true;
+                        anyRemoved = true;
                     }
                 }
 
-                if (changed)
+                if (anyRemoved)
                     _store.MarkDirty();
             }
+
+            if (anyRemoved)
+                OnOwnershipOrListingsChanged?.Invoke();
+        }
+
+        private static InteractableVehicle FindLiveVehicle(uint instanceId)
+        {
+            if (VehicleManager.vehicles == null) return null;
+            for (int i = 0; i < VehicleManager.vehicles.Count; i++)
+            {
+                InteractableVehicle v = VehicleManager.vehicles[i];
+                if (v != null && v.instanceID == instanceId) return v;
+            }
+            return null;
+        }
+
+        private static bool IsAnyPassengerInside(InteractableVehicle veh)
+        {
+            if (veh.passengers == null) return false;
+            for (int i = 0; i < veh.passengers.Length; i++)
+            {
+                if (veh.passengers[i] != null && veh.passengers[i].player != null)
+                    return true;
+            }
+            return false;
         }
 
         private SpawnPointData FindClearDeliveryPoint(string dealershipId, out bool hasAnyForDealership)

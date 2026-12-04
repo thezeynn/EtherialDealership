@@ -3,7 +3,6 @@ using System.Collections.Generic;
 using System.IO;
 using AtelierDealership.Models;
 using Newtonsoft.Json;
-using Rocket.Core.Logging;
 using UnityEngine;
 using Logger = Rocket.Core.Logging.Logger;
 
@@ -49,6 +48,7 @@ namespace AtelierDealership.Config
                 if (Data.VehiclePool == null) Data.VehiclePool = new List<VehiclePoolItem>();
                 if (Data.OwnedVehicles == null) Data.OwnedVehicles = new List<OwnedVehicleRecord>();
                 if (Data.PendingReturns == null) Data.PendingReturns = new List<PendingReturnData>();
+                if (Data.PendingPayouts == null) Data.PendingPayouts = new List<PendingPayoutData>();
 
                 bool migrated = false;
                 if (Data.Dealerships.Count == 0 && Data.Zone.Enabled)
